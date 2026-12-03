@@ -1,0 +1,131 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Random Joke Generator</title>
+
+    <style>
+        body {
+            background-color: #f3e5f5;
+            font-family: Arial, sans-serif;
+            text-align: center;
+            margin: 0;
+            padding: 0;
+        }
+
+        .container {
+            margin-top: 100px;
+        }
+
+        h1 {
+            color: #6a1b9a;
+            font-size: 35px;
+        }
+
+        .joke-box {
+            background-color: white;
+            width: 400px;
+            margin: 30px auto;
+            padding: 30px;
+            border-radius: 15px;
+            box-shadow: 0 0 15px gray;
+        }
+
+        h2 {
+            color: #e91e63;
+        }
+
+        #joke {
+            font-size: 20px;
+            color: #333;
+            line-height: 1.6;
+            min-height: 80px;
+            white-space: pre-line;
+        }
+
+        button {
+            background-color: #8e24aa;
+            color: white;
+            border: none;
+            padding: 12px 25px;
+            font-size: 16px;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+
+        button:hover {
+            background-color: #6a1b9a;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="container">
+
+        <h1>😂 Random Joke Generator</h1>
+
+        <div class="joke-box">
+
+            <h2>Today's Joke</h2>
+
+            <p id="joke">
+                Click the button to get a joke!
+            </p>
+
+            <button onclick="getJoke()">
+                Get New Joke
+            </button>
+
+        </div>
+
+    </div>
+
+    <script>
+
+        async function getJoke() {
+
+            let jokeElement = document.getElementById("joke");
+
+            jokeElement.innerText = "Loading joke...";
+
+            try {
+
+                let response = await fetch(
+                    "https://v2.jokeapi.dev/joke/Any?safe-mode"
+                );
+
+                let data = await response.json();
+
+                if (data.error) {
+                    throw new Error("Unable to get joke");
+                }
+
+                if (data.type === "single") {
+
+                    jokeElement.innerText = data.joke;
+
+                } else {
+
+                    jokeElement.innerText =
+                        data.setup + "\n\n" + data.delivery;
+
+                }
+
+            } catch (error) {
+
+                jokeElement.innerText =
+                    "Something went wrong! Please try again.";
+
+                console.log(error);
+
+            }
+        }
+
+        // Load first joke automatically
+        getJoke();
+
+    </script>
+
+</body>
+</html>
