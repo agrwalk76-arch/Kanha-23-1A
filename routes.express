@@ -1,0 +1,103 @@
+const express = require("express");
+const path = require("path");
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// ---- Template engine: EJS ----
+app.set("view engine", "ejs");
+app.set("views", path.join(__dirname, "views"));
+
+// ---- Middleware ----
+app.use(express.urlencoded({ extended: true })); // parse HTML form bodies
+app.use(express.static(path.join(__dirname, "public")));
+
+// ---- In-memory data (resets when the server restarts) ----
+let nextId = 3;
+const students = [
+  { id: 1, name: "Aarav Sharma", course: "Computer Science", city: "Mathura" },
+  { id: 2, name: "Diya Verma", course: "Electronics", city: "Agra" },
+];
+const messages = [];
+
+// 1. GET /  -> home page
+app.get("/", (req, res) => {
+  res.render("index", { title: "Home", count: students.length });
+});
+
+// 2. GET /about -> static info page
+app.get("/about", (req, res) => {
+  res.render("about", { title: "About" });
+});
+
+// 3. GET /students -> list all students
+app.get("/students", (req, res) => {
+  res.render("students", { title: "Students", students });
+});
+
+// 4. GET /students/new -> show the add-student form
+app.get("/students/new", (req, res) => {
+  res.render("student-new", { title: "Add Student", error: null, form: {} });
+});
+
+// 5. POST /students -> handle the form and create a student
+app.post("/students", (req, res) => {
+  const { name, course, city } = req.body;
+  if (!name || !name.trim() || !course || !course.trim()) {
+    return res.status(400).render("student-new", {
+      title: "Add Student",
+      error: "Name and course are required.",
+      form: req.body,
+    });
+  }
+  students.push({
+    id: nextId++,
+    name: name.trim(),
+    course: course.trim(),
+    city: (city || "").trim(),
+  });
+  res.redirect("/students");
+});
+
+// 6. GET /students/:id -> one student's details
+app.get("/students/:id", (req, res, next) => {
+  const student = students.find((s) => s.id === Number(req.params.id));
+  if (!student) return next(); // falls through to the 404 handler
+  res.render("student-detail", { title: student.name, student });
+});
+
+// 7. POST /students/:id/delete -> delete a student
+app.post("/students/:id/delete", (req, res) => {
+  const index = students.findIndex((s) => s.id === Number(req.params.id));
+  if (index !== -1) students.splice(index, 1);
+  res.redirect("/students");
+});
+
+// 8. GET /contact -> contact form
+app.get("/contact", (req, res) => {
+  res.render("contact", { title: "Contact", sent: false, error: null });
+});
+
+// 9. POST /contact -> receive a message
+app.post("/contact", (req, res) => {
+  const { name, message } = req.body;
+  if (!name || !name.trim() || !message || !message.trim()) {
+    return res.status(400).render("contact", {
+      title: "Contact",
+      sent: false,
+      error: "Please fill in both fields.",
+    });
+  }
+  messages.push({ name: name.trim(), message: message.trim(), at: new Date() });
+  console.log("New message from", name.trim(), ":", message.trim());
+  res.render("contact", { title: "Contact", sent: true, error: null });
+});
+
+// ---- 404 handler (must come last) ----
+app.use((req, res) => {
+  res.status(404).render("404", { title: "Not found" });
+});
+
+app.listen(PORT, () => {
+  console.log(`Server running at http://localhost:${PORT}`);
+});
