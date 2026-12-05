@@ -1,0 +1,628 @@
+{
+  "name": "ecommerce-app",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "mongoose": "^8.4.0"
+  }
+}
+require("dotenv").config();
+const express = require("express");
+const mongoose = require("mongoose");
+const path = require("path");
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(express.json());
+app.use(express.static(path.join(__dirname, "public")));
+
+app.use("/api/products", require("./routes/products"));
+app.use("/api/orders", require("./routes/orders"));
+
+app.use("/api", (req, res) => res.status(404).json({ error: "Route not found" }));
+
+mongoose
+  .connect(process.env.MONGO_URI)
+  .then(() => {
+    console.log("Connected to MongoDB");
+    app.listen(PORT, () => console.log(`Server running at http://localhost:${PORT}`));
+  })
+  .catch((err) => {
+    console.error("MongoDB connection failed:", err.message);
+    process.exit(1);
+  });
+  // Seller panel ke routes ko password se protect karta hai
+module.exports = (req, res, next) => {
+  const password = process.env.ADMIN_PASSWORD;
+  if (!password || req.get("x-admin-password") !== password) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  next();
+};
+const mongoose = require("mongoose");
+
+const productSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: [true, "Name is required"], trim: true },
+    price: { type: Number, required: [true, "Price is required"], min: [0, "Price cannot be negative"] },
+    description: { type: String, default: "", trim: true },
+    image: { type: String, default: "", trim: true },
+    stock: { type: Number, default: 0, min: [0, "Stock cannot be negative"] },
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model("Product", productSchema);
+const mongoose = require("mongoose");
+
+const orderSchema = new mongoose.Schema(
+  {
+    customer: {
+      name: { type: String, required: true, trim: true },
+      email: { type: String, required: true, trim: true, lowercase: true },
+      address: { type: String, required: true, trim: true },
+    },
+    items: [
+      {
+        product: { type: mongoose.Schema.Types.ObjectId, ref: "Product" },
+        name: String,
+        price: Number,
+        qty: Number,
+      },
+    ],
+    total: { type: Number, required: true },
+    paymentMethod: { type: String, enum: ["UPI", "Card", "COD"], required: true },
+    paymentStatus: { type: String, enum: ["paid", "pending"], default: "pending" },
+    paymentId: { type: String, default: null },
+    status: { type: String, default: "Placed" },
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model("Order", orderSchema);
+const express = require("express");
+const mongoose = require("mongoose");
+const Product = require("../models/Product");
+const adminAuth = require("../middleware/adminAuth");
+
+const router = express.Router();
+
+const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
+
+function handleError(err, res) {
+  if (err.name === "ValidationError") {
+    return res.status(400).json({ errors: Object.values(err.errors).map((e) => e.message) });
+  }
+  console.error(err);
+  res.status(500).json({ error: "Server error" });
+}
+
+// Sirf allowed fields lo
+const pick = (b) => ({
+  name: b.name,
+  price: b.price,
+  description: b.description,
+  image: b.image,
+  stock: b.stock,
+});
+
+// Public: saare products
+router.get("/", async (req, res) => {
+  try {
+    res.json(await Product.find().sort({ createdAt: -1 }));
+  } catch (err) {
+    handleError(err, res);
+  }
+});
+
+// Admin: add
+router.post("/", adminAuth, async (req, res) => {
+  try {
+    res.status(201).json(await Product.create(pick(req.body)));
+  } catch (err) {
+    handleError(err, res);
+  }
+});
+
+// Admin: edit
+router.put("/:id", adminAuth, async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) return res.status(400).json({ error: "Invalid product id" });
+    const product = await Product.findByIdAndUpdate(req.params.id, pick(req.body), {
+      new: true,
+      runValidators: true,
+    });
+    if (!product) return res.status(404).json({ error: "Product not found" });
+    res.json(product);
+  } catch (err) {
+    handleError(err, res);
+  }
+});
+
+// Admin: delete
+router.delete("/:id", adminAuth, async (req, res) => {
+  try {
+    if (!isValidId(req.params.id)) return res.status(400).json({ error: "Invalid product id" });
+    const product = await Product.findByIdAndDelete(req.params.id);
+    if (!product) return res.status(404).json({ error: "Product not found" });
+    res.json({ message: "Product deleted" });
+  } catch (err) {
+    handleError(err, res);
+  }
+});
+
+module.exports = router;
+const express = require("express");
+const mongoose = require("mongoose");
+const Order = require("../models/Order");
+const Product = require("../models/Product");
+const adminAuth = require("../middleware/adminAuth");
+
+const router = express.Router();
+
+const METHODS = ["UPI", "Card", "COD"];
+
+// SIMULATED payment. Real project mein yahan Razorpay/Stripe verify hoga.
+function simulatePayment(method) {
+  if (method === "COD") return { status: "pending", paymentId: null };
+  return {
+    status: "paid",
+    paymentId: "SIM_" + Date.now() + "_" + Math.floor(Math.random() * 1e6),
+  };
+}
+
+// Place order (checkout + payment)
+router.post("/", async (req, res) => {
+  try {
+    const { customer, items, paymentMethod } = req.body;
+    const errors = [];
+
+    if (!customer || typeof customer.name !== "string" || !customer.name.trim()) errors.push("Name is required");
+    if (!customer || !/^\S+@\S+\.\S+$/.test(customer.email || "")) errors.push("Valid email is required");
+    if (!customer || typeof customer.address !== "string" || !customer.address.trim()) errors.push("Address is required");
+    if (!METHODS.includes(paymentMethod)) errors.push("Invalid payment method");
+    if (!Array.isArray(items) || items.length === 0) errors.push("Cart is empty");
+    if (errors.length) return res.status(400).json({ errors });
+
+    // Duplicate products merge karo aur input validate karo
+    const qtyById = new Map();
+    for (const i of items) {
+      if (!mongoose.Types.ObjectId.isValid(i.productId) || !Number.isInteger(i.qty) || i.qty < 1) {
+        return res.status(400).json({ error: "Invalid cart item" });
+      }
+      qtyById.set(i.productId, (qtyById.get(i.productId) || 0) + i.qty);
+    }
+
+    // Price hamesha database se lo, client par bharosa mat karo
+    const products = await Product.find({ _id: { $in: [...qtyById.keys()] } });
+    const productMap = new Map(products.map((p) => [String(p._id), p]));
+
+    const orderItems = [];
+    let total = 0;
+    for (const [id, qty] of qtyById) {
+      const p = productMap.get(id);
+      if (!p) return res.status(400).json({ error: "A product in your cart no longer exists" });
+      if (p.stock < qty) return res.status(400).json({ error: `Only ${p.stock} left for ${p.name}` });
+      orderItems.push({ product: p._id, name: p.name, price: p.price, qty });
+      total += p.price * qty;
+    }
+
+    const payment = simulatePayment(paymentMethod);
+
+    const order = await Order.create({
+      customer: {
+        name: customer.name,
+        email: customer.email,
+        address: customer.address,
+      },
+      items: orderItems,
+      total,
+      paymentMethod,
+      paymentStatus: payment.status,
+      paymentId: payment.paymentId,
+    });
+
+    // Stock kam karo
+    await Promise.all(
+      orderItems.map((i) => Product.updateOne({ _id: i.product }, { $inc: { stock: -i.qty } }))
+    );
+
+    res.status(201).json(order);
+  } catch (err) {
+    if (err.name === "ValidationError") {
+      return res.status(400).json({ errors: Object.values(err.errors).map((e) => e.message) });
+    }
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// Admin: saare orders (pehle define karo, taaki "/" se na takraye)
+router.get("/all", adminAuth, async (req, res) => {
+  try {
+    res.json(await Order.find().sort({ createdAt: -1 }));
+  } catch (err) {
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+// Customer: email se apne orders
+router.get("/", async (req, res) => {
+  try {
+    const email = String(req.query.email || "").trim().toLowerCase();
+    if (!email) return res.status(400).json({ error: "Email is required" });
+    res.json(await Order.find({ "customer.email": email }).sort({ createdAt: -1 }));
+  } catch (err) {
+    res.status(500).json({ error: "Server error" });
+  }
+});
+
+module.exports = router;
+* { box-sizing: border-box; }
+body { font-family: Arial, sans-serif; background: #f4f6f8; margin: 0; color: #222; }
+nav { background: #1e293b; padding: 14px 24px; display: flex; gap: 20px; align-items: center; }
+nav a { color: #fff; text-decoration: none; font-size: 15px; }
+nav a.brand { font-weight: bold; font-size: 18px; margin-right: auto; }
+.badge { background: #ef4444; border-radius: 10px; padding: 1px 7px; font-size: 12px; margin-left: 4px; }
+.container { max-width: 1000px; margin: 24px auto; padding: 0 16px; }
+.panel { background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.1); margin-bottom: 24px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+.card { background: #fff; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.1); overflow: hidden; display: flex; flex-direction: column; }
+.card img, .placeholder { width: 100%; height: 160px; object-fit: cover; background: #e2e8f0; display: flex; align-items: center; justify-content: center; color: #64748b; }
+.card .body { padding: 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.card h3 { margin: 0; font-size: 17px; }
+.desc { color: #555; font-size: 14px; margin: 0; flex: 1; }
+.price { font-weight: bold; color: #2563eb; margin: 0; }
+button { padding: 9px 16px; background: #2563eb; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; }
+button:hover { background: #1d4ed8; }
+button:disabled { background: #94a3b8; cursor: not-allowed; }
+button.danger { background: #dc2626; }
+button.secondary { background: #64748b; }
+input, textarea, select { width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; font-family: inherit; }
+label { display: block; font-size: 13px; margin: 10px 0 4px; color: #444; }
+.row { display: flex; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid #eee; }
+.grow { flex: 1; }
+.msg { margin: 10px 0; font-size: 14px; }
+.error { color: #c00; }
+.success { color: #0a7a2f; }
+.banner { background: #dcfce7; color: #166534; padding: 12px; border-radius: 6px; margin-bottom: 16px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 10px; text-align: left; border-bottom: 1px solid #eee; vertical-align: top; }
+th { background: #f0f2f5; }
+.tag { background: #e0f2fe; color: #075985; padding: 2px 8px; border-radius: 10px; font-size: 12px; }
+// Safe DOM builder (innerHTML use nahi karte, isse XSS se bachav hota hai)
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  Object.entries(props).forEach(([k, v]) => {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  });
+  children.flat().forEach((c) => node.append(c instanceof Node ? c : document.createTextNode(c)));
+  return node;
+}
+
+const rupee = (n) => "₹" + Number(n).toLocaleString("en-IN");
+
+async function api(url, options = {}) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data.errors || [data.error || "Request failed"]).join(", "));
+  return data;
+}
+
+// ---------- Cart (localStorage) ----------
+function getCart() {
+  try {
+    return JSON.parse(localStorage.getItem("cart")) || [];
+  } catch {
+    return [];
+  }
+}
+
+function updateCartBadge() {
+  const count = getCart().reduce((sum, i) => sum + i.qty, 0);
+  const badge = document.getElementById("cart-count");
+  if (badge) badge.textContent = count;
+}
+
+function saveCart(cart) {
+  localStorage.setItem("cart", JSON.stringify(cart));
+  updateCartBadge();
+}
+
+function addToCart(p) {
+  const cart = getCart();
+  const item = cart.find((i) => i._id === p._id);
+  if (item) {
+    if (item.qty < p.stock) item.qty++;
+  } else {
+    cart.push({ _id: p._id, name: p.name, price: p.price, stock: p.stock, qty: 1 });
+  }
+  saveCart(cart);
+}
+
+document.addEventListener("DOMContentLoaded", updateCartBadge);
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shop</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <nav>
+    <a class="brand" href="index.html">MyShop</a>
+    <a href="index.html">Products</a>
+    <a href="cart.html">Cart<span class="badge" id="cart-count">0</span></a>
+    <a href="orders.html">My Orders</a>
+    <a href="admin.html">Seller Panel</a>
+  </nav>
+
+  <div class="container">
+    <h1>All Products</h1>
+    <div class="grid" id="grid">Loading...</div>
+  </div>
+
+  <script src="common.js"></script>
+  <script>
+    function card(p) {
+      const image = p.image
+        ? el("img", { src: p.image, alt: p.name })
+        : el("div", { class: "placeholder" }, "No image");
+
+      const btn = el("button", {}, p.stock > 0 ? "Add to Cart" : "Out of stock");
+      if (p.stock <= 0) btn.disabled = true;
+      btn.addEventListener("click", () => {
+        addToCart(p);
+        btn.textContent = "Added ✓";
+        setTimeout(() => (btn.textContent = "Add to Cart"), 1000);
+      });
+
+      return el("div", { class: "card" }, image,
+        el("div", { class: "body" },
+          el("h3", {}, p.name),
+          el("p", { class: "desc" }, p.description),
+          el("p", { class: "price" }, rupee(p.price)),
+          el("small", {}, p.stock > 0 ? `${p.stock} in stock` : ""),
+          btn));
+    }
+
+    async function load() {
+      const grid = document.getElementById("grid");
+      try {
+        const products = await api("/api/products");
+        grid.replaceChildren();
+        if (!products.length) grid.append(el("p", {}, "No products yet. Seller panel se add karo."));
+        products.forEach((p) => grid.append(card(p)));
+      } catch (e) {
+        grid.textContent = e.message;
+      }
+    }
+    load();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cart</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <nav>
+    <a class="brand" href="index.html">MyShop</a>
+    <a href="index.html">Products</a>
+    <a href="cart.html">Cart<span class="badge" id="cart-count">0</span></a>
+    <a href="orders.html">My Orders</a>
+    <a href="admin.html">Seller Panel</a>
+  </nav>
+
+  <div class="container">
+    <div class="panel">
+      <h2>Your Cart</h2>
+      <div id="cart-items"></div>
+      <h3 id="total"></h3>
+    </div>
+
+    <div class="panel" id="checkout" style="display:none">
+      <h2>Checkout &amp; Payment</h2>
+      <form id="checkout-form">
+        <label>Full name</label>
+        <input id="name" required />
+        <label>Email</label>
+        <input id="email" type="email" required />
+        <label>Delivery address</label>
+        <textarea id="address" rows="3" required></textarea>
+        <label>Payment method</label>
+        <select id="method">
+          <option value="UPI">UPI</option>
+          <option value="Card">Card</option>
+          <option value="COD">Cash on Delivery</option>
+        </select>
+        <p><small>Note: ye demo payment hai (simulated). Koi asli paisa ya card detail use nahi hoti.</small></p>
+        <button type="submit" id="pay-btn">Pay Now</button>
+        <div class="msg" id="msg"></div>
+      </form>
+    </div>
+  </div>
+
+  <script src="common.js"></script>
+  <script>
+    const listEl = document.getElementById("cart-items");
+    const totalEl = document.getElementById("total");
+    const checkoutEl = document.getElementById("checkout");
+
+    function changeQty(id, delta) {
+      const cart = getCart();
+      const item = cart.find((i) => i._id === id);
+      if (!item) return;
+      item.qty = Math.min(Math.max(item.qty + delta, 1), item.stock || 1);
+      saveCart(cart);
+      render();
+    }
+
+    function removeItem(id) {
+      saveCart(getCart().filter((i) => i._id !== id));
+      render();
+    }
+
+    function render() {
+      const cart = getCart();
+      listEl.replaceChildren();
+
+      if (!cart.length) {
+        listEl.append(el("p", {}, "Your cart is empty."));
+        totalEl.textContent = "";
+        checkoutEl.style.display = "none";
+        return;
+      }
+
+      checkoutEl.style.display = "block";
+      cart.forEach((item) => {
+        listEl.append(el("div", { class: "row" },
+          el("span", { class: "grow" }, item.name),
+          el("span", {}, rupee(item.price)),
+          el("button", { class: "secondary", onclick: () => changeQty(item._id, -1) }, "−"),
+          el("span", {}, String(item.qty)),
+          el("button", { class: "secondary", onclick: () => changeQty(item._id, 1) }, "+"),
+          el("button", { class: "danger", onclick: () => removeItem(item._id) }, "Remove")));
+      });
+
+      const total = cart.reduce((s, i) => s + i.price * i.qty, 0);
+      totalEl.textContent = "Total: " + rupee(total);
+    }
+
+    document.getElementById("email").value = localStorage.getItem("email") || "";
+
+    document.getElementById("checkout-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById("msg");
+      const btn = document.getElementById("pay-btn");
+      btn.disabled = true;
+      msg.className = "msg";
+      msg.textContent = "Processing payment...";
+
+      try {
+        const email = document.getElementById("email").value.trim();
+        await api("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            customer: {
+              name: document.getElementById("name").value,
+              email,
+              address: document.getElementById("address").value,
+            },
+            items: getCart().map((i) => ({ productId: i._id, qty: i.qty })),
+            paymentMethod: document.getElementById("method").value,
+          }),
+        });
+        localStorage.setItem("email", email);
+        saveCart([]);
+        location.href = "orders.html?success=1";
+      } catch (err) {
+        msg.className = "msg error";
+        msg.textContent = err.message;
+        btn.disabled = false;
+      }
+    });
+
+    render();
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>My Orders</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <nav>
+    <a class="brand" href="index.html">MyShop</a>
+    <a href="index.html">Products</a>
+    <a href="cart.html">Cart<span class="badge" id="cart-count">0</span></a>
+    <a href="orders.html">My Orders</a>
+    <a href="admin.html">Seller Panel</a>
+  </nav>
+
+  <div class="container">
+    <div id="banner"></div>
+    <div class="panel">
+      <h2>My Orders</h2>
+      <form id="lookup" style="display:flex; gap:10px">
+        <input id="email" type="email" placeholder="Email used at checkout" required />
+        <button type="submit">Show</button>
+      </form>
+      <div class="msg error" id="msg"></div>
+    </div>
+    <div id="orders"></div>
+  </div>
+
+  <script src="common.js"></script>
+  <script>
+    const emailInput = document.getElementById("email");
+    const ordersEl = document.getElementById("orders");
+    const msg = document.getElementById("msg");
+
+    if (new URLSearchParams(location.search).get("success")) {
+      document.getElementById("banner").append(
+        el("div", { class: "banner" }, "✅ Order placed successfully! Neeche aapka order dikh raha hai.")
+      );
+    }
+
+    async function loadOrders(email) {
+      msg.textContent = "";
+      ordersEl.replaceChildren();
+      try {
+        const orders = await api("/api/orders?email=" + encodeURIComponent(email));
+        if (!orders.length) {
+          msg.textContent = "Is email par koi order nahi mila.";
+          return;
+        }
+        orders.forEach((o) => {
+          ordersEl.append(el("div", { class: "panel" },
+            el("div", { class: "row" },
+              el("strong", { class: "grow" }, "Order #" + o._id.slice(-6).toUpperCase()),
+              el("span", { class: "tag" }, o.status),
+              el("span", { class: "tag" }, `${o.paymentMethod} - ${o.paymentStatus}`)),
+            el("small", {}, new Date(o.createdAt).toLocaleString()),
+            ...o.items.map((i) =>
+              el("div", { class: "row" },
+                el("span", { class: "grow" }, `${i.name} × ${i.qty}`),
+                el("span", {}, rupee(i.price * i.qty)))),
+            el("h3", {}, "Total: " + rupee(o.total)),
+            el("small", {}, "Deliver to: " + o.customer.address)));
+        });
+      } catch (e) {
+        msg.textContent = e.message;
+      }
+    }
+
+    document.getElementById("lookup").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const email = emailInput.value.trim();
+      localStorage.setItem("email", email);
+      loadOrders(email);
+    });
+
+    const saved = localStorage.getItem("email");
+    if (saved) {
+      emailInput.value = saved;
+      loadOrders(saved);
+    }
+  </script>
+</body>
+</html>
