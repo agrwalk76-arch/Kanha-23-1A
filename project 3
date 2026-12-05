@@ -1,0 +1,221 @@
+{
+  "name": "product-app",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
+const express = require("express");
+const path = require("path");
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(express.json());
+
+// Front end ko serve karo (public folder)
+app.use(express.static(path.join(__dirname, "public")));
+
+// In-memory data
+let products = [
+  { id: 1, name: "Laptop", price: 55000, rating: 4.5 },
+  { id: 2, name: "Headphones", price: 2500, rating: 4.2 },
+  { id: 3, name: "Smartphone", price: 18000, rating: 4.0 },
+];
+let nextId = 4;
+
+// GET /api/products -> saare products
+app.get("/api/products", (req, res) => {
+  res.json(products);
+});
+
+// POST /api/products -> naya product add karo
+app.post("/api/products", (req, res) => {
+  const { name, price, rating } = req.body;
+  const errors = [];
+
+  if (typeof name !== "string" || !name.trim()) {
+    errors.push("name must be a non-empty string");
+  }
+  if (typeof price !== "number" || Number.isNaN(price) || price < 0) {
+    errors.push("price must be a non-negative number");
+  }
+  if (typeof rating !== "number" || Number.isNaN(rating) || rating < 0 || rating > 5) {
+    errors.push("rating must be a number between 0 and 5");
+  }
+
+  if (errors.length) return res.status(400).json({ errors });
+
+  const product = { id: nextId++, name: name.trim(), price, rating };
+  products.push(product);
+  res.status(201).json(product);
+});
+
+app.listen(PORT, () => {
+  console.log(`Server running at http://localhost:${PORT}`);
+});
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Product Manager</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: Arial, sans-serif;
+      background: #f4f6f8;
+      margin: 0;
+      padding: 20px;
+    }
+    .container { max-width: 900px; margin: 0 auto; }
+    h1 { text-align: center; color: #222; }
+    .card {
+      background: #fff;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.1);
+      margin-bottom: 24px;
+    }
+    form { display: flex; flex-wrap: wrap; gap: 12px; }
+    form input {
+      flex: 1 1 180px;
+      padding: 10px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 14px;
+    }
+    form button {
+      padding: 10px 20px;
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    form button:hover { background: #1d4ed8; }
+    #message { margin-top: 10px; font-size: 14px; }
+    .error { color: #c00; }
+    .success { color: #0a7a2f; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 12px; text-align: left; border-bottom: 1px solid #eee; }
+    th { background: #f0f2f5; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Product Manager</h1>
+
+    <!-- Add product form -->
+    <div class="card">
+      <h2>Add New Product</h2>
+      <form id="product-form">
+        <input type="text" id="name" placeholder="Product name" required />
+        <input type="number" id="price" placeholder="Price" min="0" step="0.01" required />
+        <input type="number" id="rating" placeholder="Rating (0-5)" min="0" max="5" step="0.1" required />
+        <button type="submit">Add Product</button>
+      </form>
+      <div id="message"></div>
+    </div>
+
+    <!-- Product list -->
+    <div class="card">
+      <h2>All Products</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Name</th>
+            <th>Price (₹)</th>
+            <th>Rating</th>
+          </tr>
+        </thead>
+        <tbody id="product-list"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const form = document.getElementById("product-form");
+    const listEl = document.getElementById("product-list");
+    const messageEl = document.getElementById("message");
+
+    // Client-side rendering: data fetch karke DOM browser mein banao
+    function renderProducts(products) {
+      listEl.innerHTML = "";
+
+      if (products.length === 0) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 4;
+        cell.textContent = "No products found.";
+        row.appendChild(cell);
+        listEl.appendChild(row);
+        return;
+      }
+
+      products.forEach((p) => {
+        const row = document.createElement("tr");
+        [p.id, p.name, p.price, "⭐ " + p.rating].forEach((value) => {
+          const cell = document.createElement("td");
+          cell.textContent = value; // textContent = XSS safe
+          row.appendChild(cell);
+        });
+        listEl.appendChild(row);
+      });
+    }
+
+    async function loadProducts() {
+      try {
+        const res = await fetch("/api/products");
+        const products = await res.json();
+        renderProducts(products);
+      } catch (err) {
+        messageEl.className = "error";
+        messageEl.textContent = "Failed to load products.";
+      }
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+
+      const newProduct = {
+        name: document.getElementById("name").value,
+        price: parseFloat(document.getElementById("price").value),
+        rating: parseFloat(document.getElementById("rating").value),
+      };
+
+      try {
+        const res = await fetch("/api/products", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(newProduct),
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          messageEl.className = "error";
+          messageEl.textContent = (data.errors || [data.error]).join(", ");
+          return;
+        }
+
+        messageEl.className = "success";
+        messageEl.textContent = "Product added successfully!";
+        form.reset();
+        loadProducts(); // list dobara fetch karke render karo
+      } catch (err) {
+        messageEl.className = "error";
+        messageEl.textContent = "Something went wrong.";
+      }
+    });
+
+    // Page load hote hi products dikhao
+    loadProducts();
+  </script>
+</body>
+</html>
